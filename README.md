@@ -4,7 +4,7 @@
 
 - 4DHemoFormer: Transformer-based experiments for single-step, multi-step, and cross-reality prediction
 - DeepONet_FNO: operator-learning implementations based on DeepONet and FNO
-- PINN: Physics-Informed Neural Network implementations
+- PINN: Physics-Informed Neural Network pipelines with shared data loading, loss modules, and evaluation utilities
 
 The dataset used by this codebase has been publicly released on Hugging Face: [4DHemoDB](https://huggingface.co/datasets/PhysAI/4DHemoDB)
 
@@ -22,6 +22,12 @@ The dataset used by this codebase has been publicly released on Hugging Face: [4
 |  |- data/blood/
 |  `- src/
 `- PINN/
+  |- data_loader.py
+  |- loss.py
+  |- run_tests_all_cases.py
+  |- aggregate_summary_from_metrics.py
+  |- single_step/
+  `- multi_step/
 ```
 
 ### Submodules
@@ -33,7 +39,9 @@ The dataset used by this codebase has been publicly released on Hugging Face: [4
 | `4DHemoFormer/cross_reality/NTTT` | Cross-reality training and CSV-based inference | `main.py`, `main_test.py`, `run_csv_inference.py` |
 | `4DHemoFormer/cross_reality/NTTTM` | Another cross-reality variant | `main.py`, `main_test.py` |
 | `DeepONet_FNO/src` | Training, testing, and evaluation for DeepONet / FNO baselines | `train_auto.py`, `train.py`, `test.sh` |
-| `PINN` | PINN model definitions and experiment prototypes | `single_step.py`, `multi_step.py`, `*_cross_reality.py` |
+| `PINN` | Shared PINN data loading, loss definitions, and evaluation utilities | `data_loader.py`, `loss.py`, `aggregate_summary_from_metrics.py`, `run_tests_all_cases.py` |
+| `PINN/single_step` | Single-step PINN training and evaluation on 4D Flow data | `train.py`, `test.py`, `model.py` |
+| `PINN/multi_step` | Multi-step PINN training and training-logic smoke testing | `train.py`, `test_train_small.py`, `non_autoregressive_model.py` |
 
 ## Environment Setup
 
@@ -62,7 +70,7 @@ Notes:
 
 ## Data Organization
 
-### 1. Raw blood-flow data used by 4DHemoFormer / PINN
+### 1. Raw data used by 4DHemoFormer
 
 By default, `4DHemoFormer` reads data from `/mnt/data0/raw_data`, organized as follows:
 
@@ -88,9 +96,17 @@ The code assumes the following conventions:
 
 In `4DHemoFormer`, the selected vessel parts, case IDs, and viscosities are currently hard-coded in the `config.py` files under each subdirectory through lists such as `parts`, `cases`, and `viscosities`.
 
+Current `PINN` data layout:
+
+- `PINN/single_step/train.py` and `PINN/multi_step/train.py` load `LCCA`, `RCCA`, `LECA`, `RECA`, and `VA` from `/data1/raw_data/<viscosity>/<site>/<case>`
+- The same training scripts load `LICA` and `RICA` from `/data1/FluidData/<site>/<case>`
+- `PINN/single_step/test.py` uses a 4D Flow case directory to be passed explicitly through `--data_dir`
+- Shared raw-data and 4D Flow readers are implemented in `PINN/data_loader.py`
+- Shared data loss and physics loss definitions are implemented in `PINN/loss.py`
+
 ### 2. JSON splits used by DeepONet_FNO
 
-`DeepONet_FNO/data/blood/` already includes several split files, such as:
+`DeepONet_FNO/data/blood/` includes several split files, such as:
 
 - `case_cca.json`, `case_eca.json`, `case_ica.json`, `case_va.json`
 - `time_cca.json`, `time_eca.json`, `time_ica.json`, `time_va.json`
@@ -177,15 +193,58 @@ bash test_multistep_0.sh
 
 Note: `DeepONet_FNO/src/args.py` sets the default output directory to the absolute path `/root/data/dataset/bit/blood/result`. If this path does not exist on your machine, either override `output_dir` from the command line or modify `args.py` directly.
 
-### 6. PINN prototype code
+### 6. Train and evaluate PINN models
 
-`PINN/multi_step.py` includes a minimal self-check entry point:
+The `PINN` directory is now split into separate `single_step` and `multi_step` pipelines.
+
+Shared modules used by both pipelines live in the `PINN` root:
+
+- `data_loader.py`: shared loaders for raw simulation data and 4D Flow case directories
+- `loss.py`: shared data loss and physics loss definitions
+- `aggregate_summary_from_metrics.py`: summarize the latest `metrics_test_meanstd_*.txt` files under `single_step/` or `multi_step/`
+- `run_tests_all_cases.py`: batch evaluation workflow script for PINN experiments
+
+Train the single-step PINN model:
 
 ```bash
-python PINN/multi_step.py
+cd PINN/single_step
+python train.py --device cuda:0
 ```
 
-This command is mainly useful for verifying that the model can be instantiated and can complete one forward pass. For full training, you still need to add your own data loading, loss construction, and optimization loop in an experiment script.
+Evaluate the single-step PINN model on a 4D Flow case:
+
+```bash
+cd PINN/single_step
+python test.py \
+  --model_path ./models/model_best.pth \
+  --data_dir /path/to/4dflow_case \
+  --output_dir ./test_outputs \
+  --device cuda:0
+```
+
+Train the multi-step PINN model:
+
+```bash
+cd PINN/multi_step
+python train.py --device cuda:0
+```
+
+Run the multi-step smoke test with a tiny synthetic batch:
+
+```bash
+cd PINN/multi_step
+python test_train_small.py
+```
+
+Both training scripts save checkpoints in their local `models/` directories. The repository already includes example checkpoints under `PINN/single_step/models/` and `PINN/multi_step/models/`. The `test_train_small.py` script is a logic check for the training path, not a full evaluation script.
+
+If you only need to summarize already generated metrics files, run the aggregation utility from the `PINN` root:
+
+```bash
+cd PINN
+python aggregate_summary_from_metrics.py --mode single_step
+python aggregate_summary_from_metrics.py --mode multi_step
+```
 
 ## Common Modification Points
 
@@ -196,4 +255,7 @@ If you plan to extend the current experiments, these are usually the first files
 - `4DHemoFormer/*/main_test.py`: test entry point for a specified checkpoint
 - `DeepONet_FNO/src/args.py`: data split, output directory, model type, grid size, normalization statistics
 - `DeepONet_FNO/src/test.sh`: batch test commands for different splits
-- `PINN/*.py`: PINN architectures and prototype experiment code
+- `PINN/data_loader.py`, `PINN/loss.py`: shared data-loading and loss modules reused by both PINN pipelines
+- `PINN/single_step/train.py`, `PINN/single_step/test.py`, `PINN/single_step/model.py`: single-step PINN training, evaluation, and model definition
+- `PINN/multi_step/train.py`, `PINN/multi_step/non_autoregressive_model.py`, `PINN/multi_step/test_train_small.py`: multi-step PINN training pipeline, model definition, and smoke test
+- `PINN/aggregate_summary_from_metrics.py`, `PINN/run_tests_all_cases.py`: PINN result summarization and batch-evaluation utilities
